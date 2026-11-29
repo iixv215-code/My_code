@@ -477,7 +477,6 @@
   });
 
   // ---------- 파일 첨부 ----------
-  const MAX_FILE_SIZE = 100 * 1024 * 1024;
   function formatSize(n) {
     if (!n && n !== 0) return '';
     if (n < 1024) return n + ' B';
@@ -535,9 +534,8 @@
     fileTarget = null;
     if (!files.length || !node) return;
     let added = 0;
-    const tooBig = [];
+    const failed = [];
     for (const f of files) {
-      if (f.size > MAX_FILE_SIZE) { tooBig.push(f.name); continue; }
       try {
         toast(`파일을 넣는 중… (${added + 1}/${files.length})`);
         const fileId = uid();
@@ -545,15 +543,12 @@
         node.blocks.push({ id: uid(), type: 'file', fileId, name: f.name, mime: f.type, size: f.size });
         added++;
       } catch (err) {
-        toast(`"${f.name}"을 넣지 못했어요. 저장 공간이 부족할 수 있어요.`);
+        failed.push(f.name);
       }
     }
     save(); render();
-    if (tooBig.length) {
-      $('toast').hidden = true;
-      if (added) toast(`파일 ${added}개를 추가했어요.`);
-      modal({ title: '너무 큰 파일', body: h('p', { text: `파일 하나당 100MB까지 넣을 수 있어요.\n넣지 못한 파일: ${tooBig.join(', ')}` }), okText: '확인', cancel: false });
-    } else if (added) toast(`파일 ${added}개를 추가했어요.`);
+    if (failed.length) toast(`넣지 못한 파일: ${failed.join(', ')} (태블릿 저장 공간이 부족할 수 있어요)`);
+    else if (added) toast(`파일 ${added}개를 추가했어요.`);
   });
 
   // ---------- 백업 ----------
@@ -638,7 +633,7 @@
     const lines = [
       '• 버튼을 누르면 하위 페이지로 이동해요. ← 뒤로, 🏠 메인으로 돌아갈 수 있어요.',
       '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진·파일)을 고칠 수 있어요.',
-      '• 파일은 "열기"를 누르면 다운로드 폴더에 저장되고, 거기서 해당 앱으로 열 수 있어요. 파일 하나당 100MB까지 넣을 수 있어요.',
+      '• 파일은 "열기"를 누르면 다운로드 폴더에 저장되고, 거기서 해당 앱으로 열 수 있어요.',
       '• 모든 내용은 이 태블릿 안에만 자동 저장돼요. 인터넷에 올라가지 않아요.',
       '• 브라우저 데이터를 지우거나 앱을 삭제하면 내용도 사라져요. ⋮ 메뉴의 "백업 파일 내보내기"로 가끔 백업해 두세요.',
       '• 다른 태블릿으로 옮길 때는 백업 파일을 옮긴 뒤 "백업 파일 불러오기"를 쓰세요.',
