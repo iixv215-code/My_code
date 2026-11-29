@@ -404,9 +404,13 @@
         return h('div', { class: 'block block-text', text: b.text });
       }
       if (b.type === 'file') {
+        const canView = !!previewKind(b);
         const actions = h('div', { class: 'file-actions' },
-          h('button', { class: 'btn primary', text: '열기', onclick: () => openFile(b) }),
-          navigator.canShare ? h('button', { class: 'btn', text: '공유', onclick: () => shareFile(b) }) : null);
+          canView
+            ? [h('button', { class: 'btn primary', text: '열기', onclick: () => openViewer(b) }),
+               canShareFiles() ? h('button', { class: 'btn', text: '다른 앱', onclick: () => shareFile(b) }) : null]
+            : [canShareFiles() ? h('button', { class: 'btn primary', text: '다른 앱으로 열기', onclick: () => shareFile(b) }) : null,
+               h('button', { class: canShareFiles() ? 'btn' : 'btn primary', text: '다운로드', onclick: () => downloadFile(b) })]);
         return h('div', { class: 'block block-file' },
           h('div', { class: 'file-row' },
             h('span', { class: 'file-icon', text: fileIcon(b) }),
@@ -568,7 +572,8 @@
     if (!blob) { toast('파일을 찾을 수 없어요.'); return null; }
     return new File([blob], b.name, { type: b.mime || blob.type || 'application/octet-stream' });
   }
-  async function openFile(b) {
+  const canShareFiles = () => typeof navigator.canShare === 'function';
+  async function downloadFile(b) {
     const f = await fileObject(b);
     if (!f) return;
     const url = URL.createObjectURL(f);
@@ -582,10 +587,172 @@
   async function shareFile(b) {
     const f = await fileObject(b);
     if (!f) return;
-    if (!navigator.canShare({ files: [f] })) { toast('이 파일은 공유할 수 없어요. "열기"를 써 주세요.'); return; }
+    if (!navigator.canShare({ files: [f] })) { toast('이 파일은 다른 앱으로 보낼 수 없어요. "다운로드"를 써 주세요.'); return; }
     try { await navigator.share({ files: [f], title: b.name }); }
-    catch (e) { if (e.name !== 'AbortError') toast('공유하지 못했어요.'); }
+    catch (e) { if (e.name !== 'AbortError') toast('다른 앱으로 열지 못했어요. "다운로드"를 써 주세요.'); }
   }
+
+  // ---------- 앱 안에서 파일 보기 ----------
+  const TEXT_EXT = ['txt', 'csv', 'md', 'json', 'log', 'xml', 'html', 'htm', 'js', 'css', 'ini', 'tsv', 'srt'];
+  function previewKind(b) {
+    const t = b.mime || '';
+    const name = (b.name || '').toLowerCase();
+    const ext = name.includes('.') ? name.split('.').pop() : '';
+    if (t === 'application/pdf' || ext === 'pdf') return 'pdf';
+    if (t.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif'].includes(ext)) return 'image';
+    if (t.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv', '3gp'].includes(ext)) return 'video';
+    if (t.startsWith('audio/') || ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'flac', 'opus'].includes(ext)) return 'audio';
+    if (t.startsWith('text/') || TEXT_EXT.includes(ext)) return 'text';
+    return null;
+  }
+
+  let pdfjsLib = null;
+  async function loadPdfjs() {
+    if (!pdfjsLib) {
+      pdfjsLib = await import('./pdfjs/pdf.min.mjs');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs/pdf.worker.min.mjs', location.href).href;
+    }
+    return pdfjsLib;
+  }
+
+  const viewer = { open: false, cleanup: [], zoom: 1, onZoom: null, file: null };
+  function setZoomButtons(show) { $('v-zoom-in').hidden = $('v-zoom-out').hidden = !show; }
+
+  async function openViewer(b) {
+    const kind = previewKind(b);
+    const f = await fileObject(b);
+    if (!f) return;
+    closeViewer();
+    viewer.open = true; viewer.zoom = 1; viewer.onZoom = null; viewer.file = b;
+    $('v-title').textContent = b.name;
+    $('v-share').hidden = !canShareFiles();
+    const body = $('v-body');
+    body.replaceChildren();
+    body.className = 'viewer-body kind-' + kind;
+    $('viewer').hidden = false;
+    document.body.classList.add('viewing');
+    history.pushState({ viewer: true }, '');
+    setZoomButtons(kind === 'pdf' || kind === 'image');
+    try {
+      if (kind === 'image' || kind === 'video' || kind === 'audio') {
+        const url = URL.createObjectURL(f);
+        viewer.cleanup.push(() => URL.revokeObjectURL(url));
+        if (kind === 'image') {
+          const img = h('img', { src: url, alt: b.name });
+          body.append(img);
+          viewer.onZoom = (z) => {
+            body.style.display = z === 1 ? '' : 'block';
+            img.style.maxWidth = img.style.maxHeight = z === 1 ? '' : 'none';
+            img.style.width = z === 1 ? '' : (z * 100) + '%';
+          };
+        } else {
+          const media = h(kind, { src: url, controls: true, playsinline: true, preload: 'metadata' });
+          body.append(media);
+          viewer.cleanup.push(() => { media.pause(); media.removeAttribute('src'); media.load(); });
+        }
+      } else if (kind === 'text') {
+        const buf = await f.slice(0, 5 * 1024 * 1024).arrayBuffer();
+        let text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+        catch { text = new TextDecoder('euc-kr').decode(buf); }
+        if (f.size > 5 * 1024 * 1024) text += '\n\n… (파일이 커서 앞부분만 보여요. 전체는 "다른 앱"으로 열어 주세요.)';
+        body.append(h('pre', { class: 'viewer-text', text }));
+      } else if (kind === 'pdf') {
+        await renderPdf(f, body);
+      }
+    } catch (e) {
+      body.replaceChildren(h('div', { class: 'viewer-msg', text: '이 파일을 앱 안에서 열지 못했어요.\n위쪽 "다른 앱" 또는 "다운로드"로 열어 주세요.' }));
+    }
+  }
+
+  async function renderPdf(f, body) {
+    const msg = h('div', { class: 'viewer-msg', text: 'PDF를 여는 중…' });
+    body.append(msg);
+    const lib = await loadPdfjs();
+    const base = new URL('pdfjs/', location.href).href;
+    const task = lib.getDocument({
+      data: new Uint8Array(await f.arrayBuffer()),
+      cMapUrl: base + 'cmaps/', cMapPacked: true,
+      standardFontDataUrl: base + 'standard_fonts/',
+      wasmUrl: base + 'wasm/', iccUrl: base + 'iccs/',
+    });
+    viewer.cleanup.push(() => task.destroy());
+    const pdf = await task.promise;
+    msg.remove();
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const vp1 = page.getViewport({ scale: 1 });
+      const box = h('div', { class: 'pdf-page' });
+      box.dataset.i = i - 1;
+      body.append(box);
+      pages.push({ page, w: vp1.width, h: vp1.height, box, canvas: null, task: null, scale: 0 });
+    }
+    const pageScale = (p) => ((body.clientWidth - 24) / p.w) * viewer.zoom;
+    const layout = () => pages.forEach((p) => {
+      const s = pageScale(p);
+      p.box.style.width = Math.floor(p.w * s) + 'px';
+      p.box.style.height = Math.floor(p.h * s) + 'px';
+    });
+    const draw = (p) => {
+      const s = pageScale(p);
+      if (p.canvas && Math.abs(p.scale - s) < 0.001) return;
+      if (p.task) p.task.cancel();
+      const vp = p.page.getViewport({ scale: s });
+      let dpr = window.devicePixelRatio || 1;
+      const maxPx = 16 * 1024 * 1024;
+      if (vp.width * vp.height * dpr * dpr > maxPx) dpr = Math.sqrt(maxPx / (vp.width * vp.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(vp.width * dpr);
+      canvas.height = Math.floor(vp.height * dpr);
+      canvas.style.width = Math.floor(vp.width) + 'px';
+      canvas.style.height = Math.floor(vp.height) + 'px';
+      p.scale = s;
+      p.task = p.page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
+      p.task.promise.then(() => {
+        p.task = null;
+        if (p.canvas) p.canvas.width = 0;
+        p.box.replaceChildren(canvas);
+        p.canvas = canvas;
+      }).catch(() => {});
+    };
+    const free = (p) => {
+      if (p.task) { p.task.cancel(); p.task = null; }
+      if (p.canvas) { p.canvas.width = 0; p.canvas = null; p.box.replaceChildren(); }
+      p.scale = 0;
+    };
+    const visible = new Set();
+    const io = new IntersectionObserver((entries) => entries.forEach((en) => {
+      const p = pages[+en.target.dataset.i];
+      if (en.isIntersecting) { visible.add(p); draw(p); } else { visible.delete(p); free(p); }
+    }), { root: body, rootMargin: '1200px 0px' });
+    layout();
+    pages.forEach((p) => io.observe(p.box));
+    viewer.onZoom = () => { layout(); visible.forEach(draw); };
+    const onResize = () => viewer.onZoom();
+    window.addEventListener('resize', onResize);
+    viewer.cleanup.push(() => { io.disconnect(); window.removeEventListener('resize', onResize); pages.forEach(free); });
+  }
+
+  function closeViewer() {
+    if (!viewer.open) return;
+    viewer.open = false;
+    viewer.cleanup.splice(0).forEach((fn) => { try { fn(); } catch {} });
+    $('v-body').replaceChildren();
+    $('viewer').hidden = true;
+    document.body.classList.remove('viewing');
+  }
+  function zoomBy(factor) {
+    viewer.zoom = Math.min(5, Math.max(0.5, viewer.zoom * factor));
+    if (Math.abs(viewer.zoom - 1) < 0.05) viewer.zoom = 1;
+    if (viewer.onZoom) viewer.onZoom(viewer.zoom);
+  }
+  $('v-close').addEventListener('click', () => { if (history.state?.viewer) history.back(); else closeViewer(); });
+  $('v-zoom-in').addEventListener('click', () => zoomBy(1.25));
+  $('v-zoom-out').addEventListener('click', () => zoomBy(0.8));
+  $('v-share').addEventListener('click', () => viewer.file && shareFile(viewer.file));
+  $('v-down').addEventListener('click', () => viewer.file && downloadFile(viewer.file));
+  window.addEventListener('popstate', () => { if (viewer.open) closeViewer(); });
 
   let fileTarget = null;
   function pickFiles(node) {
@@ -699,7 +866,7 @@
     const lines = [
       '• 버튼을 누르면 하위 페이지로 이동해요. ← 뒤로, 🏠 메인으로 돌아갈 수 있어요.',
       '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진·파일)을 고칠 수 있어요.',
-      '• 파일은 "열기"를 누르면 다운로드 폴더에 저장되고, 거기서 해당 앱으로 열 수 있어요.',
+      '• 사진·PDF·동영상·음악·글 파일은 "열기"를 누르면 앱 안에서 바로 보여요. 한글·워드·엑셀 같은 파일은 "다른 앱으로 열기"로 해당 앱에서 열어요.',
       '• 모든 내용은 처음에 고른 태블릿 폴더에 자동 저장돼요. 인터넷에 올라가지 않아요.',
       '• Chrome 데이터를 지워도 폴더는 남아요. 앱이 폴더를 다시 물으면 같은 폴더를 고르면 돼요.',
       '• 저장 폴더는 지우거나 옮기지 마세요. ⋮ 메뉴 → 📁 저장 폴더에서 확인할 수 있어요.',

@@ -210,3 +210,27 @@ body.editing .title-edit { display: inline-flex; align-items: center; }
 .setup p { line-height: 1.7; color: #374151; margin: 0 0 10px; }
 .btn.big { height: 60px; padding: 0 36px; font-size: 1.15rem; margin-top: 18px; }
 .link-btn.plain { display: block; margin: 14px auto 0; color: var(--muted); }
+
+/* 파일 보기 화면 */
+.viewer { position: fixed; inset: 0; z-index: 25; background: #1f2937; display: flex; flex-direction: column; }
+.viewer[hidden] { display: none; }
+body.viewing { overflow: hidden; }
+.viewer-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  background: #111827; color: #fff;
+}
+.viewer-bar .icon-btn { background: #374151; border-color: #4b5563; color: #fff; }
+.viewer-bar .btn { background: #374151; border-color: #4b5563; color: #fff; height: 52px; padding: 0 16px; }
+.viewer-bar [hidden] { display: none; }
+.viewer-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
+.viewer-body { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 12px; }
+.viewer-body.kind-image, .viewer-body.kind-video, .viewer-body.kind-audio { display: flex; align-items: center; justify-content: center; }
+.viewer-body.kind-image img { max-width: 100%; max-height: 100%; margin: auto; }
+.viewer-body.kind-video video { max-width: 100%; max-height: 100%; background: #000; }
+.viewer-body.kind-audio audio { width: min(600px, 100%); }
+.viewer-body.kind-text { background: #fff; }
+.viewer-text { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 1rem; line-height: 1.6; color: var(--text); }
+.pdf-page { margin: 0 auto 12px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.pdf-page canvas { display: block; }
+.viewer-msg { color: #e5e7eb; text-align: center; padding: 60px 20px; white-space: pre-line; line-height: 1.7; }

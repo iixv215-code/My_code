@@ -44,6 +44,19 @@
     </div>
   </div>
 
+  <!-- 파일 보기 -->
+  <div id="viewer" class="viewer" hidden>
+    <div class="viewer-bar">
+      <button id="v-close" class="icon-btn" aria-label="닫기">✕</button>
+      <span id="v-title" class="viewer-title"></span>
+      <button id="v-zoom-out" class="icon-btn" aria-label="축소">－</button>
+      <button id="v-zoom-in" class="icon-btn" aria-label="확대">＋</button>
+      <button id="v-share" class="btn">다른 앱</button>
+      <button id="v-down" class="btn">다운로드</button>
+    </div>
+    <div id="v-body" class="viewer-body"></div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
 
   <input id="file-image" type="file" accept="image/*" hidden>
