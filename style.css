@@ -195,3 +195,11 @@ body.editing .title-edit { display: inline-flex; align-items: center; }
   font-size: 1rem; max-width: 90vw; text-align: center;
 }
 .toast[hidden] { display: none; }
+
+/* 파일 블록 */
+.block-file .file-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.file-icon { font-size: 2.2rem; line-height: 1; }
+.file-info { flex: 1; min-width: 160px; }
+.file-name { font-weight: 600; overflow-wrap: anywhere; }
+.file-size { color: var(--muted); font-size: .9rem; margin-top: 4px; }
+.file-actions { display: flex; gap: 8px; }

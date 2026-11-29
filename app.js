@@ -238,10 +238,11 @@
     n.children.forEach((c) => collectSubtree(c, out));
     return out;
   }
+  const blobKey = (b) => (b.type === 'image' ? b.imageId : b.type === 'file' ? b.fileId : null);
   function imagesOf(ids) {
-    const imgs = [];
-    ids.forEach((id) => (state.nodes[id]?.blocks || []).forEach((b) => { if (b.type === 'image') imgs.push(b.imageId); }));
-    return imgs;
+    const keys = [];
+    ids.forEach((id) => (state.nodes[id]?.blocks || []).forEach((b) => { const k = blobKey(b); if (k) keys.push(k); }));
+    return keys;
   }
   async function removeImages(imageIds) {
     if (!imageIds.length) return;
@@ -316,10 +317,11 @@
         h('button', {
           class: 'tool danger', 'aria-label': '삭제', text: '🗑',
           onclick: async () => {
-            if (!(await confirmBox('블록 삭제', b.type === 'image' ? '이 사진을 삭제할까요?' : '이 글을 삭제할까요?'))) return;
+            const what = b.type === 'image' ? '이 사진을' : b.type === 'file' ? `"${b.name}" 파일을` : '이 글을';
+            if (!(await confirmBox('블록 삭제', `${what} 삭제할까요?`))) return;
             node.blocks.splice(node.blocks.indexOf(b), 1);
             save();
-            if (b.type === 'image') await removeImages([b.imageId]);
+            if (blobKey(b)) await removeImages([blobKey(b)]);
             render();
           },
         })) : null;
@@ -335,6 +337,19 @@
         }
         return h('div', { class: 'block block-text', text: b.text });
       }
+      if (b.type === 'file') {
+        const actions = h('div', { class: 'file-actions' },
+          h('button', { class: 'btn primary', text: '열기', onclick: () => openFile(b) }),
+          navigator.canShare ? h('button', { class: 'btn', text: '공유', onclick: () => shareFile(b) }) : null);
+        return h('div', { class: 'block block-file' },
+          h('div', { class: 'file-row' },
+            h('span', { class: 'file-icon', text: fileIcon(b) }),
+            h('div', { class: 'file-info' },
+              h('div', { class: 'file-name', text: b.name }),
+              h('div', { class: 'file-size', text: formatSize(b.size) })),
+            actions),
+          tools);
+      }
       if (b.type === 'image') {
         const img = h('img', { alt: '' });
         imageURL(b.imageId).then((u) => { if (u) img.src = u; else img.alt = '(사진을 찾을 수 없어요)'; });
@@ -349,8 +364,8 @@
         node.blocks.length ? h('button', {
           class: 'link-btn', text: '내용 전체 삭제',
           onclick: async () => {
-            if (!(await confirmBox('내용 전체 삭제', '이 페이지의 글과 사진을 모두 삭제할까요?'))) return;
-            const imgs = node.blocks.filter((b) => b.type === 'image').map((b) => b.imageId);
+            if (!(await confirmBox('내용 전체 삭제', '이 페이지의 글, 사진, 파일을 모두 삭제할까요?'))) return;
+            const imgs = node.blocks.map(blobKey).filter(Boolean);
             node.blocks = [];
             save();
             await removeImages(imgs);
@@ -368,7 +383,8 @@
             tas[tas.length - 1]?.focus();
           },
         }),
-        h('button', { class: 'add-btn', text: '+ 사진', onclick: () => pickImage(node) })),
+        h('button', { class: 'add-btn', text: '+ 사진', onclick: () => pickImage(node) }),
+        h('button', { class: 'add-btn', text: '+ 파일', onclick: () => pickFiles(node) })),
     );
   }
 
@@ -460,6 +476,86 @@
     }
   });
 
+  // ---------- 파일 첨부 ----------
+  const MAX_FILE_SIZE = 100 * 1024 * 1024;
+  function formatSize(n) {
+    if (!n && n !== 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function fileIcon(b) {
+    const name = (b.name || '').toLowerCase(), t = b.mime || '';
+    const ext = name.includes('.') ? name.split('.').pop() : '';
+    if (t === 'application/pdf' || ext === 'pdf') return '📕';
+    if (t.startsWith('image/')) return '🖼️';
+    if (t.startsWith('video/')) return '🎬';
+    if (t.startsWith('audio/')) return '🎵';
+    if (['xls', 'xlsx', 'csv', 'cell'].includes(ext)) return '📊';
+    if (['ppt', 'pptx', 'show'].includes(ext)) return '📽️';
+    if (['zip', '7z', 'rar', 'alz', 'egg'].includes(ext)) return '🗜️';
+    if (['hwp', 'hwpx', 'doc', 'docx', 'txt', 'rtf', 'odt'].includes(ext)) return '📄';
+    return '📎';
+  }
+  async function fileObject(b) {
+    const blob = await imgGet(b.fileId);
+    if (!blob) { toast('파일을 찾을 수 없어요.'); return null; }
+    return new File([blob], b.name, { type: b.mime || blob.type || 'application/octet-stream' });
+  }
+  async function openFile(b) {
+    const f = await fileObject(b);
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    const a = h('a', { href: url, download: b.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast('다운로드 폴더에 저장했어요. 알림이나 "내 파일" 앱에서 열 수 있어요.');
+  }
+  async function shareFile(b) {
+    const f = await fileObject(b);
+    if (!f) return;
+    if (!navigator.canShare({ files: [f] })) { toast('이 파일은 공유할 수 없어요. "열기"를 써 주세요.'); return; }
+    try { await navigator.share({ files: [f], title: b.name }); }
+    catch (e) { if (e.name !== 'AbortError') toast('공유하지 못했어요.'); }
+  }
+
+  let fileTarget = null;
+  function pickFiles(node) {
+    fileTarget = node;
+    const input = $('file-any');
+    input.value = '';
+    input.click();
+  }
+  $('file-any').addEventListener('change', async (e) => {
+    const files = [...e.target.files];
+    const node = fileTarget;
+    fileTarget = null;
+    if (!files.length || !node) return;
+    let added = 0;
+    const tooBig = [];
+    for (const f of files) {
+      if (f.size > MAX_FILE_SIZE) { tooBig.push(f.name); continue; }
+      try {
+        toast(`파일을 넣는 중… (${added + 1}/${files.length})`);
+        const fileId = uid();
+        await imgSet(fileId, new Blob([f], { type: f.type }));
+        node.blocks.push({ id: uid(), type: 'file', fileId, name: f.name, mime: f.type, size: f.size });
+        added++;
+      } catch (err) {
+        toast(`"${f.name}"을 넣지 못했어요. 저장 공간이 부족할 수 있어요.`);
+      }
+    }
+    save(); render();
+    if (tooBig.length) {
+      $('toast').hidden = true;
+      if (added) toast(`파일 ${added}개를 추가했어요.`);
+      modal({ title: '너무 큰 파일', body: h('p', { text: `파일 하나당 100MB까지 넣을 수 있어요.\n넣지 못한 파일: ${tooBig.join(', ')}` }), okText: '확인', cancel: false });
+    } else if (added) toast(`파일 ${added}개를 추가했어요.`);
+  });
+
   // ---------- 백업 ----------
   function blobToDataURL(blob) {
     return new Promise((resolve, reject) => {
@@ -541,7 +637,8 @@
   function showAbout() {
     const lines = [
       '• 버튼을 누르면 하위 페이지로 이동해요. ← 뒤로, 🏠 메인으로 돌아갈 수 있어요.',
-      '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진)을 고칠 수 있어요.',
+      '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진·파일)을 고칠 수 있어요.',
+      '• 파일은 "열기"를 누르면 다운로드 폴더에 저장되고, 거기서 해당 앱으로 열 수 있어요. 파일 하나당 100MB까지 넣을 수 있어요.',
       '• 모든 내용은 이 태블릿 안에만 자동 저장돼요. 인터넷에 올라가지 않아요.',
       '• 브라우저 데이터를 지우거나 앱을 삭제하면 내용도 사라져요. ⋮ 메뉴의 "백업 파일 내보내기"로 가끔 백업해 두세요.',
       '• 다른 태블릿으로 옮길 때는 백업 파일을 옮긴 뒤 "백업 파일 불러오기"를 쓰세요.',
