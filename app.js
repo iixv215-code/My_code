@@ -4,6 +4,7 @@
 (() => {
   'use strict';
 
+  const APP_VERSION = 7;
   const COLORS = [
     { name: '파랑', value: '#2563eb' },
     { name: '초록', value: '#16a34a' },
@@ -568,7 +569,9 @@
     return '📎';
   }
   async function fileObject(b) {
-    const blob = await imgGet(b.fileId);
+    let blob;
+    try { blob = await imgGet(b.fileId); }
+    catch (e) { toast('파일을 읽지 못했어요: ' + (e.message || e.name)); return null; }
     if (!blob) { toast('파일을 찾을 수 없어요.'); return null; }
     return new File([blob], b.name, { type: b.mime || blob.type || 'application/octet-stream' });
   }
@@ -610,8 +613,8 @@
   let pdfjsLib = null;
   async function loadPdfjs() {
     if (!pdfjsLib) {
-      pdfjsLib = await import('./pdfjs/pdf.min.mjs');
-      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs/pdf.worker.min.mjs', location.href).href;
+      pdfjsLib = await import('./pdfjs/pdf.min.js');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs/pdf.worker.min.js', location.href).href;
     }
     return pdfjsLib;
   }
@@ -620,6 +623,10 @@
   function setZoomButtons(show) { $('v-zoom-in').hidden = $('v-zoom-out').hidden = !show; }
 
   async function openViewer(b) {
+    try { await openViewerInner(b); }
+    catch (e) { toast('파일을 열지 못했어요: ' + (e && (e.message || e.name) || e)); }
+  }
+  async function openViewerInner(b) {
     const kind = previewKind(b);
     const f = await fileObject(b);
     if (!f) return;
@@ -673,7 +680,7 @@
         await renderPdf(f, body);
       }
     } catch (e) {
-      body.replaceChildren(h('div', { class: 'viewer-msg', text: '이 파일을 앱 안에서 열지 못했어요.\n위쪽 "다른 앱" 또는 "다운로드"로 열어 주세요.' }));
+      body.replaceChildren(h('div', { class: 'viewer-msg', text: '이 파일을 앱 안에서 열지 못했어요.\n위쪽 "다른 앱" 또는 "다운로드"로 열어 주세요.\n\n(오류: ' + (e && (e.message || e.name) || e) + ')' }));
     }
   }
 
@@ -884,6 +891,7 @@
       '• 저장 폴더는 지우거나 옮기지 마세요. ⋮ 메뉴 → 📁 저장 폴더에서 확인할 수 있어요.',
       '• 다른 태블릿으로 옮길 때는 백업 파일을 옮긴 뒤 "백업 파일 불러오기"를 쓰세요.',
     ];
+    lines.push('앱 버전: ' + APP_VERSION);
     modal({ title: '사용법', body: lines.map((t) => h('p', { text: t })), okText: '닫기', cancel: false });
   }
 

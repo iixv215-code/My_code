@@ -1,6 +1,6 @@
 // 오프라인 실행을 위한 서비스 워커
 // 앱 파일을 고친 뒤에는 아래 버전 숫자를 올려 주세요 (예: v1 → v2).
-const CACHE = 'my-pages-v6';
+const CACHE = 'my-pages-v7';
 const FILES = [
   './',
   './index.html',
@@ -183,8 +183,8 @@ const FILES = [
   './pdfjs/cmaps/WP-Symbol.bcmap',
   './pdfjs/iccs/CGATS001Compat-v2-micro.icc',
   './pdfjs/iccs/LICENSE',
-  './pdfjs/pdf.min.mjs',
-  './pdfjs/pdf.worker.min.mjs',
+  './pdfjs/pdf.min.js',
+  './pdfjs/pdf.worker.min.js',
   './pdfjs/standard_fonts/FoxitDingbats.pfb',
   './pdfjs/standard_fonts/FoxitFixed.pfb',
   './pdfjs/standard_fonts/FoxitFixedBold.pfb',
