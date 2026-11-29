@@ -50,11 +50,76 @@
   }
   const kvGet = (k) => idb('kv', 'readonly', (s) => s.get(k));
   const kvSet = (k, v) => idb('kv', 'readwrite', (s) => s.put(v, k));
-  const imgGet = (k) => idb('images', 'readonly', (s) => s.get(k));
-  const imgSet = (k, blob) => idb('images', 'readwrite', (s) => s.put(blob, k));
-  const imgDel = (keys) => idb('images', 'readwrite', (s) => { keys.forEach((k) => s.delete(k)); });
-  const imgKeys = () => idb('images', 'readonly', (s) => s.getAllKeys());
-  const imgClear = () => idb('images', 'readwrite', (s) => s.clear());
+  const idbImgGet = (k) => idb('images', 'readonly', (s) => s.get(k));
+  const idbImgSet = (k, blob) => idb('images', 'readwrite', (s) => s.put(blob, k));
+  const idbImgDel = (keys) => idb('images', 'readwrite', (s) => { keys.forEach((k) => s.delete(k)); });
+  const idbImgKeys = () => idb('images', 'readonly', (s) => s.getAllKeys());
+  const idbImgClear = () => idb('images', 'readwrite', (s) => s.clear());
+
+  // ---------- 저장 폴더 (태블릿의 실제 폴더) ----------
+  // 폴더를 고르면 모든 내용이 그 폴더에 저장됩니다:
+  //   data.json       ← 페이지 구조와 글
+  //   data-prev.json  ← 직전에 정상적으로 열었던 내용 (안전용 사본)
+  //   files/          ← 사진과 첨부 파일
+  let dir = null;            // 선택한 폴더 (없으면 브라우저 저장소 사용)
+  let filesDir = null;
+  const folderSupported = typeof window.showDirectoryPicker === 'function';
+
+  async function writeFile(parent, name, data) {
+    const fh = await parent.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    await w.write(data);
+    await w.close();
+  }
+  async function readText(parent, name) {
+    try { return await (await (await parent.getFileHandle(name)).getFile()).text(); }
+    catch (e) { if (e.name === 'NotFoundError') return null; throw e; }
+  }
+  async function readFolderState(d) {
+    for (const name of ['data.json', 'data-prev.json']) {
+      const txt = await readText(d, name);
+      if (txt == null) continue;
+      try { const s = JSON.parse(txt); if (validState(s)) return s; } catch {}
+    }
+    return null;
+  }
+  async function hasPermission(d, ask) {
+    const opts = { mode: 'readwrite' };
+    if (!d.queryPermission) return true;
+    if ((await d.queryPermission(opts)) === 'granted') return true;
+    return ask ? (await d.requestPermission(opts)) === 'granted' : false;
+  }
+
+  // 화면 쪽에서 쓰는 저장 함수들: 폴더가 있으면 폴더, 없으면 브라우저 저장소
+  async function loadState() { return dir ? readFolderState(dir) : kvGet('state'); }
+  async function storeState(s) {
+    if (dir) await writeFile(dir, 'data.json', JSON.stringify(s));
+    else await kvSet('state', s);
+  }
+  async function imgGet(k) {
+    if (!dir) return idbImgGet(k);
+    try { return await (await filesDir.getFileHandle(k)).getFile(); }
+    catch (e) { if (e.name === 'NotFoundError') return null; throw e; }
+  }
+  async function imgSet(k, blob) { return dir ? writeFile(filesDir, k, blob) : idbImgSet(k, blob); }
+  async function imgDel(keys) {
+    if (!dir) return idbImgDel(keys);
+    for (const k of keys) { try { await filesDir.removeEntry(k); } catch {} }
+  }
+  async function imgKeys() {
+    if (!dir) return idbImgKeys();
+    const keys = [];
+    for await (const [name, h] of filesDir.entries()) if (h.kind === 'file') keys.push(name);
+    return keys;
+  }
+
+  // 파일 이름으로 쓸 수 없는 글자 제거
+  function safeName(name) {
+    const clean = String(name || '파일').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
+    return clean.slice(-80) || '파일';
+  }
+  const newImageKey = () => uid() + '-사진.jpg';
+  const newFileKey = (name) => uid() + '-' + safeName(name);
 
   // ---------- 상태 ----------
   // state = { version, rootId, nodes: { id: { id, title, color, blocks:[], children:[] } } }
@@ -96,8 +161,8 @@
   async function flushSave() {
     clearTimeout(saveTimer);
     saveTimer = null;
-    try { await kvSet('state', state); }
-    catch (e) { toast('저장에 실패했어요: ' + e.message); }
+    try { await storeState(state); }
+    catch (e) { await storageProblem(e); }
   }
 
   // ---------- 경로 (주소의 # 부분) ----------
@@ -267,6 +332,7 @@
 
   // ---------- 화면 그리기 ----------
   function render() {
+    if (!state) return;
     const path = currentPath();
     const node = state.nodes[path[path.length - 1]];
     const isRoot = path.length === 1;
@@ -466,7 +532,7 @@
     try {
       toast('사진을 넣는 중…');
       const blob = await shrinkImage(file);
-      const imageId = uid();
+      const imageId = newImageKey();
       await imgSet(imageId, blob);
       node.blocks.push({ id: uid(), type: 'image', imageId });
       save(); render();
@@ -538,8 +604,8 @@
     for (const f of files) {
       try {
         toast(`파일을 넣는 중… (${added + 1}/${files.length})`);
-        const fileId = uid();
-        await imgSet(fileId, new Blob([f], { type: f.type }));
+        const fileId = newFileKey(f.name);
+        await imgSet(fileId, f);
         node.blocks.push({ id: uid(), type: 'file', fileId, name: f.name, mime: f.type, size: f.size });
         added++;
       } catch (err) {
@@ -634,8 +700,9 @@
       '• 버튼을 누르면 하위 페이지로 이동해요. ← 뒤로, 🏠 메인으로 돌아갈 수 있어요.',
       '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진·파일)을 고칠 수 있어요.',
       '• 파일은 "열기"를 누르면 다운로드 폴더에 저장되고, 거기서 해당 앱으로 열 수 있어요.',
-      '• 모든 내용은 이 태블릿 안에만 자동 저장돼요. 인터넷에 올라가지 않아요.',
-      '• 브라우저 데이터를 지우거나 앱을 삭제하면 내용도 사라져요. ⋮ 메뉴의 "백업 파일 내보내기"로 가끔 백업해 두세요.',
+      '• 모든 내용은 처음에 고른 태블릿 폴더에 자동 저장돼요. 인터넷에 올라가지 않아요.',
+      '• Chrome 데이터를 지워도 폴더는 남아요. 앱이 폴더를 다시 물으면 같은 폴더를 고르면 돼요.',
+      '• 저장 폴더는 지우거나 옮기지 마세요. ⋮ 메뉴 → 📁 저장 폴더에서 확인할 수 있어요.',
       '• 다른 태블릿으로 옮길 때는 백업 파일을 옮긴 뒤 "백업 파일 불러오기"를 쓰세요.',
     ];
     modal({ title: '사용법', body: lines.map((t) => h('p', { text: t })), okText: '닫기', cancel: false });
@@ -653,27 +720,182 @@
     if (act === 'export') exportBackup();
     else if (act === 'import') { const i = $('file-backup'); i.value = ''; i.click(); }
     else if (act === 'about') showAbout();
+    else if (act === 'folder') showFolderInfo();
   });
   $('file-backup').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) importBackup(f); });
   window.addEventListener('hashchange', render);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) flushSave(); });
 
+  // ---------- 저장 폴더 연결 ----------
+  function folderScreen({ title, lines, button, onClick, extra }) {
+    $('btn-back').disabled = $('btn-home').disabled = true;
+    $('btn-edit').hidden = true;
+    $('crumbs').replaceChildren();
+    $('page').replaceChildren(h('div', { class: 'setup' },
+      h('h1', { text: title }),
+      lines.map((t) => h('p', { text: t })),
+      h('button', { class: 'btn primary big', text: button, onclick: onClick }),
+      extra || null));
+  }
+
+  // 폴더를 열어 사용 시작. 폴더에 내용이 있으면 불러오고, 비어 있으면 지금 내용을 옮겨 넣음
+  async function useFolder(d, { fromState } = {}) {
+    const files = await d.getDirectoryHandle('files', { create: true });
+    const existing = await readFolderState(d);
+    if (existing) {
+      dir = d; filesDir = files; state = existing;
+      await writeFile(dir, 'data-prev.json', JSON.stringify(state));
+    } else {
+      // 지금 내용(브라우저 저장소 또는 다른 폴더)을 새 폴더로 복사
+      const src = fromState || state || (await kvGet('state').catch(() => null));
+      const base = validState(src) ? src : sampleState();
+      const copy = JSON.parse(JSON.stringify(base));
+      const oldGet = dir ? (k) => imgGet(k) : idbImgGet;
+      const moved = [];
+      let n = 0;
+      const blocks = Object.values(copy.nodes).flatMap((nd) => nd.blocks);
+      const withBlob = blocks.filter((b) => blobKey(b));
+      for (const b of withBlob) {
+        toast(`폴더로 옮기는 중… (${++n}/${withBlob.length})`);
+        const blob = await oldGet(blobKey(b));
+        if (!blob) continue;
+        const key = b.type === 'image' ? newImageKey() : newFileKey(b.name);
+        await writeFile(files, key, blob);
+        if (b.type === 'image') b.imageId = key; else b.fileId = key;
+        moved.push(key);
+      }
+      await writeFile(d, 'data.json', JSON.stringify(copy));
+      const check = await readFolderState(d);
+      if (!check) throw new Error('폴더에 저장한 내용을 다시 읽지 못했어요.');
+      const wasBrowser = !dir;
+      dir = d; filesDir = files; state = copy;
+      // 브라우저 저장소에 있던 사본은 폴더로 옮겼으니 정리 (공간 확보)
+      if (wasBrowser) { try { await kvSet('state', null); await idbImgClear(); } catch {} }
+    }
+    await kvSet('dir', d);
+    imageURLs.forEach((u) => URL.revokeObjectURL(u));
+    imageURLs.clear();
+    $('btn-edit').hidden = false;
+    editing = false;
+    if (location.hash) goTo([state.rootId]); else render();
+  }
+
+  async function pickFolder(opts) {
+    let d;
+    try {
+      d = await window.showDirectoryPicker({ id: 'my-pages', mode: 'readwrite', startIn: 'documents' });
+    } catch (e) {
+      if (e.name !== 'AbortError') toast('폴더를 열지 못했어요: ' + e.message);
+      return false;
+    }
+    try {
+      if (!(await hasPermission(d, true))) { toast('폴더에 저장할 수 있게 허용해 주세요.'); return false; }
+      await useFolder(d, opts);
+      try { await kvSet('mode', 'folder'); } catch {}
+      toast(`"${d.name}" 폴더에 저장하고 있어요.`);
+      return true;
+    } catch (e) {
+      toast('폴더를 쓸 수 없어요: ' + e.message);
+      return false;
+    }
+  }
+
+  function showChooseFolder() {
+    folderScreen({
+      title: '📁 저장 폴더 선택',
+      lines: [
+        '글, 사진, 파일을 저장할 태블릿 폴더를 골라 주세요. (예: 내 파일 → 문서 → 새 폴더 "내페이지")',
+        '폴더에 저장하면 Chrome 데이터를 지워도 내용이 남아요.',
+        '전에 쓰던 폴더를 고르면 그 내용을 그대로 불러와요.',
+      ],
+      button: '폴더 선택',
+      onClick: () => pickFolder(),
+      extra: h('button', {
+        class: 'link-btn plain', text: '폴더 없이 쓰기 (Chrome 데이터를 지우면 사라져요)',
+        onclick: async () => {
+          try { await kvSet('mode', 'browser'); } catch {}
+          $('btn-edit').hidden = false;
+          await startBrowserStorage();
+        },
+      }),
+    });
+  }
+
+  function showReconnect(d) {
+    folderScreen({
+      title: '📁 폴더 연결',
+      lines: [`"${d.name}" 폴더에 다시 접근할 수 있게 허용해 주세요.`],
+      button: '허용하기',
+      onClick: async () => {
+        try {
+          if (await hasPermission(d, true)) await useFolder(d);
+          else toast('허용하지 않으면 내용을 열 수 없어요.');
+        } catch (e) {
+          toast('폴더를 찾을 수 없어요. 폴더를 다시 골라 주세요.');
+          showChooseFolder();
+        }
+      },
+      extra: h('button', { class: 'link-btn plain', text: '다른 폴더 고르기', onclick: () => pickFolder() }),
+    });
+  }
+
+  let problemShown = false;
+  async function storageProblem(e) {
+    if (!dir) { toast('저장에 실패했어요: ' + e.message); return; }
+    if (problemShown) return;
+    problemShown = true;
+    const ok = await modal({
+      title: '폴더에 저장하지 못했어요',
+      body: h('p', { text: `"${dir.name}" 폴더에 접근할 수 없어요.\n허용하기를 누르면 다시 연결하고 저장해요.` }),
+      okText: '허용하기',
+    });
+    problemShown = false;
+    if (ok && (await hasPermission(dir, true).catch(() => false))) {
+      try { await storeState(state); toast('저장했어요.'); return; } catch (e2) { e = e2; }
+    }
+    toast('저장하지 못했어요. 폴더가 있는지 확인해 주세요.');
+  }
+
+  async function showFolderInfo() {
+    const body = folderSupported
+      ? [h('p', { text: dir ? `지금 저장 폴더: "${dir.name}"\n\n폴더 안에 data.json(구조와 글)과 files 폴더(사진·파일)가 있어요. 이 폴더를 지우거나 옮기지 마세요.` : '지금은 브라우저 안에 저장하고 있어요.' }),
+         h('p', { text: '다른 폴더를 고르면: 빈 폴더면 지금 내용을 그 폴더로 복사하고, 이 앱의 내용이 있는 폴더면 그 내용을 불러와요.' })]
+      : [h('p', { text: '이 브라우저는 폴더 저장을 지원하지 않아 브라우저 안에 저장하고 있어요. Chrome을 최신 버전으로 업데이트해 주세요.' })];
+    const ok = await modal({ title: '📁 저장 폴더', body, okText: folderSupported ? (dir ? '다른 폴더 고르기' : '폴더 고르기') : '확인', cancel: folderSupported });
+    if (ok && folderSupported) { await flushSave(); await pickFolder({ fromState: state }); }
+  }
+
   // ---------- 시작 ----------
-  async function start() {
+  async function startBrowserStorage() {
     try {
       const saved = await kvGet('state');
       state = validState(saved) ? saved : sampleState();
-      if (!saved) await kvSet('state', state);
+      if (!validState(saved)) await kvSet('state', state);
     } catch (e) {
       state = sampleState();
       toast('저장소를 열 수 없어요. 내용이 저장되지 않을 수 있어요.');
     }
     render();
-    // 브라우저가 저장 공간을 임의로 지우지 않도록 요청
-    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  }
+
+  async function start() {
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       navigator.serviceWorker.register('sw.js').catch(() => {});
     }
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    if (!folderSupported) { await startBrowserStorage(); return; }
+    let d = null;
+    try { d = await kvGet('dir'); } catch {}
+    if (!d) {
+      let mode = null;
+      try { mode = await kvGet('mode'); } catch {}
+      if (mode === 'browser') await startBrowserStorage(); else showChooseFolder();
+      return;
+    }
+    try {
+      if (await hasPermission(d, false)) { await useFolder(d); return; }
+    } catch (e) { showChooseFolder(); return; }
+    showReconnect(d);
   }
   start();
 })();
