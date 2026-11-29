@@ -1,6 +1,6 @@
 // 오프라인 실행을 위한 서비스 워커
 // 앱 파일을 고친 뒤에는 아래 버전 숫자를 올려 주세요 (예: v1 → v2).
-const CACHE = 'my-pages-v7';
+const CACHE = 'my-pages-v8';
 const FILES = [
   './',
   './index.html',

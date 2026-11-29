@@ -4,7 +4,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 7;
+  const APP_VERSION = 8;
   const COLORS = [
     { name: '파랑', value: '#2563eb' },
     { name: '초록', value: '#16a34a' },
@@ -658,24 +658,34 @@
           body.append(media);
           viewer.cleanup.push(() => { media.pause(); media.removeAttribute('src'); media.load(); });
         }
-      } else if (kind === 'text') {
+      } else if (kind === 'text' || kind === 'html') {
+        const big = f.size > 5 * 1024 * 1024;
         const buf = await f.slice(0, 5 * 1024 * 1024).arrayBuffer();
         let text;
         try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
         catch { text = new TextDecoder('euc-kr').decode(buf); }
-        if (f.size > 5 * 1024 * 1024) text += '\n\n… (파일이 커서 앞부분만 보여요. 전체는 "다른 앱"으로 열어 주세요.)';
-        body.append(h('pre', { class: 'viewer-text', text }));
-      } else if (kind === 'html') {
-        // 첨부한 웹페이지는 앱과 분리된 칸(sandbox)에서 열어 앱 데이터에 접근하지 못하게 함
-        const buf = await f.arrayBuffer();
-        let charset = 'utf-8';
-        try { new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { charset = 'euc-kr'; }
-        const url = URL.createObjectURL(new Blob([buf], { type: 'text/html;charset=' + charset }));
-        viewer.cleanup.push(() => URL.revokeObjectURL(url));
-        body.append(h('iframe', {
-          class: 'viewer-html', src: url, title: b.name,
-          sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads',
-        }));
+        // 확장자가 없거나 txt여도 내용이 웹페이지면 웹페이지로 보여 줌
+        const looksHtml = kind === 'html' || /^\s*(<!--[\s\S]*?-->\s*)*<(!doctype\s+html|html[\s>]|head[\s>]|body[\s>])/i.test(text);
+        const showCode = () => {
+          body.className = 'viewer-body kind-text';
+          body.replaceChildren(h('pre', { class: 'viewer-text', text: big ? text + '\n\n… (파일이 커서 앞부분만 보여요. 전체는 "다른 앱"으로 열어 주세요.)' : text }));
+        };
+        const showPage = () => {
+          // 첨부한 웹페이지는 앱과 분리된 칸(sandbox)에서 열어 앱 데이터에 접근하지 못하게 함
+          body.className = 'viewer-body kind-html';
+          const frame = h('iframe', { class: 'viewer-html', title: b.name, sandbox: 'allow-scripts allow-forms allow-popups allow-modals' });
+          frame.srcdoc = text;
+          body.replaceChildren(frame);
+        };
+        if (looksHtml) {
+          let asPage = true;
+          const btn = $('v-mode');
+          btn.hidden = false;
+          btn.textContent = '코드 보기';
+          btn.onclick = () => { asPage = !asPage; btn.textContent = asPage ? '코드 보기' : '페이지 보기'; (asPage ? showPage : showCode)(); };
+          viewer.cleanup.push(() => { btn.hidden = true; btn.onclick = null; });
+          showPage();
+        } else showCode();
       } else if (kind === 'pdf') {
         await renderPdf(f, body);
       }
@@ -792,7 +802,13 @@
         toast(`파일을 넣는 중… (${added + 1}/${files.length})`);
         const fileId = newFileKey(f.name);
         await imgSet(fileId, f);
-        node.blocks.push({ id: uid(), type: 'file', fileId, name: f.name, mime: f.type, size: f.size });
+        let mime = f.type;
+        if (!previewKind({ name: f.name, mime }) || mime === 'text/plain') {
+          // 종류를 모르는 파일은 앞부분을 보고 웹페이지인지 확인
+          const head = await f.slice(0, 2048).text().catch(() => '');
+          if (/^\s*(<!--[\s\S]*?-->\s*)*<(!doctype\s+html|html[\s>]|head[\s>]|body[\s>])/i.test(head)) mime = 'text/html';
+        }
+        node.blocks.push({ id: uid(), type: 'file', fileId, name: f.name, mime, size: f.size });
         added++;
       } catch (err) {
         failed.push(f.name);
