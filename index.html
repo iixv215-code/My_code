@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb">
+  <title>내 페이지</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="nav-left">
+      <button id="btn-back" class="icon-btn" aria-label="뒤로">←</button>
+      <button id="btn-home" class="icon-btn" aria-label="메인">🏠</button>
+    </div>
+    <div class="nav-right">
+      <button id="btn-edit" class="mode-btn" aria-pressed="false">✏️ 편집</button>
+      <button id="btn-menu" class="icon-btn" aria-label="메뉴">⋮</button>
+    </div>
+  </header>
+  <nav id="crumbs" class="crumbs" aria-label="현재 위치"></nav>
+  <main id="page" class="page"></main>
+
+  <!-- 메뉴 -->
+  <div id="menu" class="menu" hidden>
+    <button data-act="export">💾 백업 파일 내보내기</button>
+    <button data-act="import">📂 백업 파일 불러오기</button>
+    <button data-act="about">ℹ️ 사용법</button>
+  </div>
+
+  <!-- 팝업 창 -->
+  <div id="modal-bg" class="modal-bg" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn">취소</button>
+        <button id="modal-ok" class="btn primary">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <input id="file-image" type="file" accept="image/*" hidden>
+  <input id="file-backup" type="file" accept=".json,application/json" hidden>
+
+  <script src="app.js"></script>
+</body>
+</html>

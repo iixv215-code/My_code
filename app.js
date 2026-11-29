@@ -1,0 +1,587 @@
+/* 내 페이지 — 오프라인 계층형 페이지 앱
+ * 데이터는 이 기기의 브라우저 저장소(IndexedDB)에만 저장됩니다.
+ */
+(() => {
+  'use strict';
+
+  const COLORS = [
+    { name: '파랑', value: '#2563eb' },
+    { name: '초록', value: '#16a34a' },
+    { name: '빨강', value: '#dc2626' },
+    { name: '주황', value: '#ea580c' },
+    { name: '보라', value: '#7c3aed' },
+    { name: '분홍', value: '#db2777' },
+    { name: '청록', value: '#0d9488' },
+    { name: '회색', value: '#475569' },
+  ];
+  const MAX_IMAGE_SIDE = 1600;
+  const BACKUP_FORMAT = 'my-pages-backup';
+
+  // ---------- 저장소 (IndexedDB) ----------
+  const DB_NAME = 'my-pages';
+  let dbPromise = null;
+  function openDB() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+          if (!db.objectStoreNames.contains('images')) db.createObjectStore('images');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    return dbPromise;
+  }
+  async function idb(storeName, mode, fn) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, mode);
+      const store = tx.objectStore(storeName);
+      let result;
+      const r = fn(store);
+      if (r && 'onsuccess' in r) r.onsuccess = () => { result = r.result; };
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+  const kvGet = (k) => idb('kv', 'readonly', (s) => s.get(k));
+  const kvSet = (k, v) => idb('kv', 'readwrite', (s) => s.put(v, k));
+  const imgGet = (k) => idb('images', 'readonly', (s) => s.get(k));
+  const imgSet = (k, blob) => idb('images', 'readwrite', (s) => s.put(blob, k));
+  const imgDel = (keys) => idb('images', 'readwrite', (s) => { keys.forEach((k) => s.delete(k)); });
+  const imgKeys = () => idb('images', 'readonly', (s) => s.getAllKeys());
+  const imgClear = () => idb('images', 'readwrite', (s) => s.clear());
+
+  // ---------- 상태 ----------
+  // state = { version, rootId, nodes: { id: { id, title, color, blocks:[], children:[] } } }
+  let state = null;
+  let editing = false;
+  const imageURLs = new Map(); // imageId -> objectURL
+
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  function newNode(title, color) {
+    return { id: uid(), title, color: color || COLORS[0].value, blocks: [], children: [] };
+  }
+
+  function sampleState() {
+    const root = newNode('내 페이지');
+    root.id = 'root';
+    root.blocks.push({ id: uid(), type: 'text', text:
+      '오른쪽 위 ✏️ 편집 버튼을 누르면 버튼과 내용을 추가·삭제·수정할 수 있어요.\n' +
+      '예시 버튼은 마음껏 지우고 원하는 구조로 바꿔 보세요.' });
+    const a = newNode('예시 1', COLORS[0].value);
+    a.blocks.push({ id: uid(), type: 'text', text: '하위 페이지예요. 여기에도 글, 사진, 버튼을 넣을 수 있어요.\n편집 모드에서 "+ 사진"을 누르면 사진첩이나 카메라로 사진을 넣을 수 있어요.' });
+    const a1 = newNode('예시 1-1', COLORS[4].value);
+    a1.blocks.push({ id: uid(), type: 'text', text: '한 단계 더 들어온 페이지예요. 깊이는 제한이 없어요.' });
+    a.children.push(a1.id);
+    const b = newNode('예시 2', COLORS[1].value);
+    b.blocks.push({ id: uid(), type: 'text', text: '내용만 있는 페이지 예시예요.' });
+    const c = newNode('예시 3', COLORS[3].value);
+    root.children.push(a.id, b.id, c.id);
+    const nodes = {};
+    [root, a, a1, b, c].forEach((n) => { nodes[n.id] = n; });
+    return { version: 1, rootId: 'root', nodes };
+  }
+
+  let saveTimer = null;
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushSave, 300);
+  }
+  async function flushSave() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    try { await kvSet('state', state); }
+    catch (e) { toast('저장에 실패했어요: ' + e.message); }
+  }
+
+  // ---------- 경로 (주소의 # 부분) ----------
+  // #/id1/id2  →  [root, id1, id2]
+  function currentPath() {
+    const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    const path = [state.rootId];
+    for (const id of parts) {
+      const parent = state.nodes[path[path.length - 1]];
+      if (parent && parent.children.includes(id) && state.nodes[id]) path.push(id);
+      else break;
+    }
+    return path;
+  }
+  function goTo(path) {
+    const hash = '#/' + path.slice(1).join('/');
+    if (location.hash !== hash) location.hash = hash; else render();
+  }
+
+  // ---------- DOM 도우미 ----------
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'style') el.style.cssText = v;
+        else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+        else if (k === 'text') el.textContent = v;
+        else el.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.hidden = true; }, 2600);
+  }
+
+  // ---------- 팝업 ----------
+  function modal({ title, body, okText = '확인', okClass = 'primary', cancel = true, onOpen }) {
+    return new Promise((resolve) => {
+      $('modal-title').textContent = title;
+      const b = $('modal-body');
+      b.replaceChildren(...(Array.isArray(body) ? body : [body]).filter(Boolean));
+      const ok = $('modal-ok'), cn = $('modal-cancel');
+      ok.textContent = okText;
+      ok.className = 'btn ' + okClass;
+      cn.hidden = !cancel;
+      $('modal-bg').hidden = false;
+      const done = (v) => {
+        $('modal-bg').hidden = true;
+        ok.onclick = cn.onclick = null;
+        resolve(v);
+      };
+      ok.onclick = () => done(true);
+      cn.onclick = () => done(false);
+      if (onOpen) onOpen(done);
+    });
+  }
+  const confirmBox = (title, message, okText = '삭제') =>
+    modal({ title, body: h('p', { text: message }), okText, okClass: 'danger' });
+
+  async function nodeEditor({ title, name = '', color = COLORS[0].value, showColor = true }) {
+    const input = h('input', { type: 'text', value: name, placeholder: '이름', maxlength: '60' });
+    let picked = color;
+    const swatches = showColor ? h('div', { class: 'swatches' },
+      COLORS.map((c) => h('button', {
+        class: 'swatch' + (c.value === picked ? ' on' : ''),
+        style: 'background:' + c.value, type: 'button', text: c.name,
+        onclick: (e) => {
+          picked = c.value;
+          swatches.querySelectorAll('.swatch').forEach((s) => s.classList.remove('on'));
+          e.currentTarget.classList.add('on');
+        },
+      }))) : null;
+    const ok = await modal({
+      title, body: [input, swatches], okText: '저장',
+      onOpen: (done) => {
+        setTimeout(() => { input.focus(); input.select(); }, 50);
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); });
+      },
+    });
+    if (!ok) return null;
+    const v = input.value.trim();
+    if (!v) { toast('이름을 입력해 주세요.'); return null; }
+    return { name: v, color: picked };
+  }
+
+  // ---------- 이미지 ----------
+  async function imageURL(imageId) {
+    if (imageURLs.has(imageId)) return imageURLs.get(imageId);
+    const blob = await imgGet(imageId);
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    imageURLs.set(imageId, url);
+    return url;
+  }
+
+  function loadImageElement(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('사진을 읽을 수 없어요.')); };
+      img.src = url;
+    });
+  }
+
+  async function shrinkImage(file) {
+    const img = await loadImageElement(file);
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * scale), hgt = Math.round(img.naturalHeight * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = hgt;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, hgt);
+    ctx.drawImage(img, 0, 0, w, hgt);
+    return new Promise((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('사진 변환 실패'))), 'image/jpeg', 0.85));
+  }
+
+  // ---------- 데이터 변경 ----------
+  function collectSubtree(id, out = []) {
+    const n = state.nodes[id];
+    if (!n) return out;
+    out.push(id);
+    n.children.forEach((c) => collectSubtree(c, out));
+    return out;
+  }
+  function imagesOf(ids) {
+    const imgs = [];
+    ids.forEach((id) => (state.nodes[id]?.blocks || []).forEach((b) => { if (b.type === 'image') imgs.push(b.imageId); }));
+    return imgs;
+  }
+  async function removeImages(imageIds) {
+    if (!imageIds.length) return;
+    imageIds.forEach((k) => { const u = imageURLs.get(k); if (u) URL.revokeObjectURL(u); imageURLs.delete(k); });
+    await imgDel(imageIds);
+  }
+  async function deleteChild(parent, childId) {
+    const ids = collectSubtree(childId);
+    const imgs = imagesOf(ids);
+    parent.children = parent.children.filter((c) => c !== childId);
+    ids.forEach((id) => delete state.nodes[id]);
+    save();
+    await removeImages(imgs);
+  }
+  function move(arr, i, d) {
+    const j = i + d;
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    save();
+    render();
+  }
+
+  // ---------- 화면 그리기 ----------
+  function render() {
+    const path = currentPath();
+    const node = state.nodes[path[path.length - 1]];
+    const isRoot = path.length === 1;
+    document.body.classList.toggle('editing', editing);
+    $('btn-edit').setAttribute('aria-pressed', String(editing));
+    $('btn-edit').textContent = editing ? '✅ 편집 끝' : '✏️ 편집';
+    $('btn-back').disabled = isRoot;
+    $('btn-home').disabled = isRoot;
+    document.title = state.nodes[state.rootId].title;
+
+    // 경로 표시
+    const crumbs = $('crumbs');
+    crumbs.replaceChildren();
+    if (!isRoot) {
+      path.forEach((id, i) => {
+        if (i > 0) crumbs.append(h('span', { class: 'sep', text: '›' }));
+        const n = state.nodes[id];
+        if (i === path.length - 1) crumbs.append(h('span', { text: n.title }));
+        else crumbs.append(h('a', { href: '#/' + path.slice(1, i + 1).join('/'), text: n.title }));
+      });
+    }
+
+    const page = $('page');
+    page.replaceChildren(
+      h('h1', { class: 'page-title' }, node.title,
+        h('button', {
+          class: 'tool title-edit', text: '✏️ 제목 수정',
+          onclick: async () => {
+            const r = await nodeEditor({ title: '제목 수정', name: node.title, color: node.color, showColor: !isRoot });
+            if (r) { node.title = r.name; if (!isRoot) node.color = r.color; save(); render(); }
+          },
+        })),
+      ...[renderBlocks(node), renderChildren(node, path)].filter(Boolean),
+    );
+
+    if (!editing && node.blocks.length === 0 && node.children.length === 0) {
+      page.append(h('div', { class: 'empty-hint', text: '아직 비어 있는 페이지예요.\n오른쪽 위 ✏️ 편집을 눌러 내용이나 버튼을 추가해 보세요.' }));
+      page.lastChild.style.whiteSpace = 'pre-line';
+    }
+  }
+
+  function renderBlocks(node) {
+    if (!editing && node.blocks.length === 0) return null;
+    const list = node.blocks.map((b, i) => {
+      const tools = editing ? h('div', { class: 'block-tools' },
+        h('button', { class: 'tool', 'aria-label': '위로', text: '↑', disabled: i === 0, onclick: () => move(node.blocks, i, -1) }),
+        h('button', { class: 'tool', 'aria-label': '아래로', text: '↓', disabled: i === node.blocks.length - 1, onclick: () => move(node.blocks, i, 1) }),
+        h('button', {
+          class: 'tool danger', 'aria-label': '삭제', text: '🗑',
+          onclick: async () => {
+            if (!(await confirmBox('블록 삭제', b.type === 'image' ? '이 사진을 삭제할까요?' : '이 글을 삭제할까요?'))) return;
+            node.blocks.splice(node.blocks.indexOf(b), 1);
+            save();
+            if (b.type === 'image') await removeImages([b.imageId]);
+            render();
+          },
+        })) : null;
+
+      if (b.type === 'text') {
+        if (editing) {
+          const ta = h('textarea', { placeholder: '여기에 글을 입력하세요' });
+          ta.value = b.text;
+          const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.max(120, ta.scrollHeight + 4) + 'px'; };
+          ta.addEventListener('input', () => { b.text = ta.value; save(); grow(); });
+          requestAnimationFrame(grow);
+          return h('div', { class: 'block' }, ta, tools);
+        }
+        return h('div', { class: 'block block-text', text: b.text });
+      }
+      if (b.type === 'image') {
+        const img = h('img', { alt: '' });
+        imageURL(b.imageId).then((u) => { if (u) img.src = u; else img.alt = '(사진을 찾을 수 없어요)'; });
+        return h('div', { class: 'block block-image' }, img, tools);
+      }
+      return null;
+    });
+
+    return h('section', { class: 'section' },
+      h('div', { class: 'section-head' },
+        h('span', { text: '📝 내용' }),
+        node.blocks.length ? h('button', {
+          class: 'link-btn', text: '내용 전체 삭제',
+          onclick: async () => {
+            if (!(await confirmBox('내용 전체 삭제', '이 페이지의 글과 사진을 모두 삭제할까요?'))) return;
+            const imgs = node.blocks.filter((b) => b.type === 'image').map((b) => b.imageId);
+            node.blocks = [];
+            save();
+            await removeImages(imgs);
+            render();
+          },
+        }) : null),
+      list,
+      h('div', { class: 'add-row' },
+        h('button', {
+          class: 'add-btn', text: '+ 글',
+          onclick: () => {
+            node.blocks.push({ id: uid(), type: 'text', text: '' });
+            save(); render();
+            const tas = document.querySelectorAll('.block textarea');
+            tas[tas.length - 1]?.focus();
+          },
+        }),
+        h('button', { class: 'add-btn', text: '+ 사진', onclick: () => pickImage(node) })),
+    );
+  }
+
+  function renderChildren(node, path) {
+    if (!editing && node.children.length === 0) return null;
+    const tiles = node.children.map((cid, i) => {
+      const c = state.nodes[cid];
+      const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+      return h('div', {
+        class: 'tile', role: 'button', tabindex: '0', style: 'background:' + c.color,
+        onclick: () => goTo([...path, cid]),
+        onkeydown: (e) => { if (e.key === 'Enter') goTo([...path, cid]); },
+      },
+        h('span', { text: c.title }),
+        h('div', { class: 'tile-tools' },
+          h('button', { class: 'tool', 'aria-label': '앞으로', text: '◀', disabled: i === 0, onclick: stop(() => move(node.children, i, -1)) }),
+          h('button', { class: 'tool', 'aria-label': '뒤로', text: '▶', disabled: i === node.children.length - 1, onclick: stop(() => move(node.children, i, 1)) }),
+          h('button', {
+            class: 'tool', 'aria-label': '이름·색상 수정', text: '✏️',
+            onclick: stop(async () => {
+              const r = await nodeEditor({ title: '버튼 수정', name: c.title, color: c.color });
+              if (r) { c.title = r.name; c.color = r.color; save(); render(); }
+            }),
+          }),
+          h('button', {
+            class: 'tool danger', 'aria-label': '삭제', text: '🗑',
+            onclick: stop(async () => {
+              const count = collectSubtree(cid).length - 1;
+              const msg = `"${c.title}" 버튼을 삭제할까요?` + (count > 0 ? `\n그 아래 페이지 ${count}개도 함께 삭제돼요.` : '\n이 버튼의 페이지 내용도 함께 삭제돼요.');
+              if (!(await confirmBox('버튼 삭제', msg))) return;
+              await deleteChild(node, cid);
+              render();
+            }),
+          })));
+    });
+
+    return h('section', { class: 'section' },
+      h('div', { class: 'section-head' },
+        h('span', { text: '🔘 버튼' }),
+        node.children.length ? h('button', {
+          class: 'link-btn', text: '버튼 전체 삭제',
+          onclick: async () => {
+            const total = node.children.reduce((s, c) => s + collectSubtree(c).length, 0);
+            if (!(await confirmBox('버튼 전체 삭제', `이 페이지의 버튼을 모두 삭제할까요?\n그 아래 페이지 ${total}개가 함께 삭제돼요.`))) return;
+            for (const cid of [...node.children]) await deleteChild(node, cid);
+            render();
+          },
+        }) : null),
+      h('div', { class: 'grid' },
+        tiles,
+        h('button', {
+          class: 'add-btn tile-add', text: '+ 버튼 추가',
+          onclick: async () => {
+            const nextColor = COLORS[node.children.length % COLORS.length].value;
+            const r = await nodeEditor({ title: '새 버튼', color: nextColor });
+            if (!r) return;
+            const n = newNode(r.name, r.color);
+            state.nodes[n.id] = n;
+            node.children.push(n.id);
+            save(); render();
+          },
+        })),
+    );
+  }
+
+  // ---------- 사진 추가 ----------
+  let imageTarget = null;
+  function pickImage(node) {
+    imageTarget = node;
+    const input = $('file-image');
+    input.value = '';
+    input.click();
+  }
+  $('file-image').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    const node = imageTarget;
+    imageTarget = null;
+    if (!file || !node) return;
+    try {
+      toast('사진을 넣는 중…');
+      const blob = await shrinkImage(file);
+      const imageId = uid();
+      await imgSet(imageId, blob);
+      node.blocks.push({ id: uid(), type: 'image', imageId });
+      save(); render();
+      toast('사진을 추가했어요.');
+    } catch (err) {
+      toast(err.message || '사진을 추가하지 못했어요.');
+    }
+  });
+
+  // ---------- 백업 ----------
+  function blobToDataURL(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+  }
+  async function dataURLToBlob(url) {
+    const res = await fetch(url);
+    return res.blob();
+  }
+  function stamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  }
+
+  async function exportBackup() {
+    try {
+      await flushSave();
+      toast('백업 파일을 만드는 중…');
+      const images = {};
+      for (const id of imagesOf(Object.keys(state.nodes))) {
+        const blob = await imgGet(id);
+        if (blob) images[id] = await blobToDataURL(blob);
+      }
+      const data = { format: BACKUP_FORMAT, version: 1, savedAt: new Date().toISOString(), state, images };
+      const file = new Blob([JSON.stringify(data)], { type: 'application/json' });
+      const name = `내페이지-백업-${stamp()}.json`;
+      const a = h('a', { href: URL.createObjectURL(file), download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      toast(`"${name}" 파일을 다운로드 폴더에 저장했어요.`);
+    } catch (e) {
+      toast('백업에 실패했어요: ' + e.message);
+    }
+  }
+
+  function validState(s) {
+    if (!s || typeof s !== 'object' || !s.nodes || !s.rootId || !s.nodes[s.rootId]) return false;
+    return Object.values(s.nodes).every((n) => n && typeof n.title === 'string' && Array.isArray(n.blocks) && Array.isArray(n.children));
+  }
+
+  async function importBackup(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { toast('백업 파일을 읽을 수 없어요.'); return; }
+    if (data?.format !== BACKUP_FORMAT || !validState(data.state)) { toast('이 앱의 백업 파일이 아니에요.'); return; }
+    const when = data.savedAt ? new Date(data.savedAt).toLocaleString('ko-KR') : '알 수 없음';
+    const ok = await confirmBox('백업 불러오기',
+      `백업 시각: ${when}\n\n지금 기기에 있는 내용은 모두 지워지고 백업 내용으로 바뀌어요. 계속할까요?`, '불러오기');
+    if (!ok) return;
+    try {
+      // 1) 사진을 새 키로 먼저 저장 (실패해도 기존 데이터는 그대로)
+      const imgs = data.images || {};
+      const blobs = {};
+      for (const [id, url] of Object.entries(imgs)) blobs[id] = await dataURLToBlob(url);
+      const oldKeys = await imgKeys();
+      for (const [id, blob] of Object.entries(blobs)) await imgSet(id, blob);
+      // 2) 상태 교체
+      state = data.state;
+      await flushSave();
+      // 3) 백업에 없는 옛 사진 정리
+      const keep = new Set(Object.keys(blobs));
+      await removeImages(oldKeys.filter((k) => !keep.has(k)));
+      imageURLs.forEach((u) => URL.revokeObjectURL(u));
+      imageURLs.clear();
+      editing = false;
+      goTo([state.rootId]);
+      toast('백업을 불러왔어요.');
+    } catch (e) {
+      toast('불러오기에 실패했어요: ' + e.message);
+    }
+  }
+
+  function showAbout() {
+    const lines = [
+      '• 버튼을 누르면 하위 페이지로 이동해요. ← 뒤로, 🏠 메인으로 돌아갈 수 있어요.',
+      '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진)을 고칠 수 있어요.',
+      '• 모든 내용은 이 태블릿 안에만 자동 저장돼요. 인터넷에 올라가지 않아요.',
+      '• 브라우저 데이터를 지우거나 앱을 삭제하면 내용도 사라져요. ⋮ 메뉴의 "백업 파일 내보내기"로 가끔 백업해 두세요.',
+      '• 다른 태블릿으로 옮길 때는 백업 파일을 옮긴 뒤 "백업 파일 불러오기"를 쓰세요.',
+    ];
+    modal({ title: '사용법', body: lines.map((t) => h('p', { text: t })), okText: '닫기', cancel: false });
+  }
+
+  // ---------- 이벤트 ----------
+  $('btn-edit').addEventListener('click', () => { editing = !editing; flushSave(); render(); });
+  $('btn-back').addEventListener('click', () => { const p = currentPath(); if (p.length > 1) goTo(p.slice(0, -1)); });
+  $('btn-home').addEventListener('click', () => goTo([state.rootId]));
+  $('btn-menu').addEventListener('click', (e) => { e.stopPropagation(); $('menu').hidden = !$('menu').hidden; });
+  document.addEventListener('click', (e) => { if (!$('menu').contains(e.target)) $('menu').hidden = true; });
+  $('menu').addEventListener('click', (e) => {
+    const act = e.target.closest('button')?.dataset.act;
+    $('menu').hidden = true;
+    if (act === 'export') exportBackup();
+    else if (act === 'import') { const i = $('file-backup'); i.value = ''; i.click(); }
+    else if (act === 'about') showAbout();
+  });
+  $('file-backup').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) importBackup(f); });
+  window.addEventListener('hashchange', render);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) flushSave(); });
+
+  // ---------- 시작 ----------
+  async function start() {
+    try {
+      const saved = await kvGet('state');
+      state = validState(saved) ? saved : sampleState();
+      if (!saved) await kvSet('state', state);
+    } catch (e) {
+      state = sampleState();
+      toast('저장소를 열 수 없어요. 내용이 저장되지 않을 수 있어요.');
+    }
+    render();
+    // 브라우저가 저장 공간을 임의로 지우지 않도록 요청
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  }
+  start();
+})();
