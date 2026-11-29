@@ -593,12 +593,13 @@
   }
 
   // ---------- 앱 안에서 파일 보기 ----------
-  const TEXT_EXT = ['txt', 'csv', 'md', 'json', 'log', 'xml', 'html', 'htm', 'js', 'css', 'ini', 'tsv', 'srt'];
+  const TEXT_EXT = ['txt', 'csv', 'md', 'json', 'log', 'xml', 'js', 'css', 'ini', 'tsv', 'srt'];
   function previewKind(b) {
     const t = b.mime || '';
     const name = (b.name || '').toLowerCase();
     const ext = name.includes('.') ? name.split('.').pop() : '';
     if (t === 'application/pdf' || ext === 'pdf') return 'pdf';
+    if (t === 'text/html' || t === 'application/xhtml+xml' || ['html', 'htm', 'xhtml', 'mht', 'mhtml'].includes(ext)) return ext.startsWith('mht') ? null : 'html';
     if (t.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif'].includes(ext)) return 'image';
     if (t.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv', '3gp'].includes(ext)) return 'video';
     if (t.startsWith('audio/') || ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'flac', 'opus'].includes(ext)) return 'audio';
@@ -657,6 +658,17 @@
         catch { text = new TextDecoder('euc-kr').decode(buf); }
         if (f.size > 5 * 1024 * 1024) text += '\n\n… (파일이 커서 앞부분만 보여요. 전체는 "다른 앱"으로 열어 주세요.)';
         body.append(h('pre', { class: 'viewer-text', text }));
+      } else if (kind === 'html') {
+        // 첨부한 웹페이지는 앱과 분리된 칸(sandbox)에서 열어 앱 데이터에 접근하지 못하게 함
+        const buf = await f.arrayBuffer();
+        let charset = 'utf-8';
+        try { new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { charset = 'euc-kr'; }
+        const url = URL.createObjectURL(new Blob([buf], { type: 'text/html;charset=' + charset }));
+        viewer.cleanup.push(() => URL.revokeObjectURL(url));
+        body.append(h('iframe', {
+          class: 'viewer-html', src: url, title: b.name,
+          sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads',
+        }));
       } else if (kind === 'pdf') {
         await renderPdf(f, body);
       }
@@ -866,7 +878,7 @@
     const lines = [
       '• 버튼을 누르면 하위 페이지로 이동해요. ← 뒤로, 🏠 메인으로 돌아갈 수 있어요.',
       '• ✏️ 편집을 켜면 버튼(추가·삭제·이름·색상·순서)과 내용(글·사진·파일)을 고칠 수 있어요.',
-      '• 사진·PDF·동영상·음악·글 파일은 "열기"를 누르면 앱 안에서 바로 보여요. 한글·워드·엑셀 같은 파일은 "다른 앱으로 열기"로 해당 앱에서 열어요.',
+      '• 사진·PDF·HTML·동영상·음악·글 파일은 "열기"를 누르면 앱 안에서 바로 보여요. 한글·워드·엑셀 같은 파일은 "다른 앱으로 열기"로 해당 앱에서 열어요.',
       '• 모든 내용은 처음에 고른 태블릿 폴더에 자동 저장돼요. 인터넷에 올라가지 않아요.',
       '• Chrome 데이터를 지워도 폴더는 남아요. 앱이 폴더를 다시 물으면 같은 폴더를 고르면 돼요.',
       '• 저장 폴더는 지우거나 옮기지 마세요. ⋮ 메뉴 → 📁 저장 폴더에서 확인할 수 있어요.',

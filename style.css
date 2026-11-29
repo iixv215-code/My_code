@@ -234,3 +234,5 @@ body.viewing { overflow: hidden; }
 .pdf-page { margin: 0 auto 12px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
 .pdf-page canvas { display: block; }
 .viewer-msg { color: #e5e7eb; text-align: center; padding: 60px 20px; white-space: pre-line; line-height: 1.7; }
+.viewer-body.kind-html { padding: 0; background: #fff; }
+.viewer-html { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
